@@ -35,8 +35,12 @@ class LanguagePackTests(unittest.TestCase):
     def test_current_translations_and_contexts_preserve_pre_modular_text(self):
         reference=json.loads((ROOT/'tests/fixtures/1.4.0-translation-digests.json').read_text(encoding='utf-8'))
         for code, old in reference['catalogs'].items():
-            raw=json.dumps(TRANSLATIONS[code],ensure_ascii=False,sort_keys=True,separators=(',',':')).encode('utf-8')
-            self.assertEqual(len(TRANSLATIONS[code]),old['entries'])
+            # Keep the frozen pre-modular catalog exact while adding the support label.
+            baseline = {key: value for key, value in TRANSLATIONS[code].items()
+                        if key != 'Support this project'}
+            self.assertTrue(TRANSLATIONS[code]['Support this project'])
+            raw=json.dumps(baseline,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode('utf-8')
+            self.assertEqual(len(baseline),old['entries'])
             self.assertEqual(hashlib.sha256(raw).hexdigest(),old['sha256'])
         self.assertEqual(translate_text('TPU gasket','pt',context='ui:sealing'),'Vedação TPU')
         self.assertEqual(translate_text('TPU gasket','pt',context='ui:gasketOnly'),'Junta TPU')

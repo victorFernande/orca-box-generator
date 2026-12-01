@@ -45,7 +45,9 @@ class PresetBridgeTests(unittest.TestCase):
             self.assertTrue(re.search(r"getContext\(\s*['\"]webgl2['\"]", html))
             self.assertIn("receiveBoxMessage", html)
             self.assertNotIn('src="http', html)
-            self.assertNotIn('href="http', html)
+            support_href = 'href="https://buymeacoffee.com/victorfernande"'
+            self.assertEqual(html.count(support_href), 2)
+            self.assertNotIn('href="http', html.replace(support_href, ''))
             self.assertNotIn("</script><script>alert", html)
             self.assertIn("<\\/script>", html)
             self.assertIn('"mode":"' + mode + '"', html)

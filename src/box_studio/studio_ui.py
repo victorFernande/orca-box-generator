@@ -1386,6 +1386,12 @@ body[data-mode="dock"][data-dock-tab="print"] #card-textures {
     grid-template-columns: 280px minmax(260px, 1fr) 300px;
   }
 }
+
+/* Optional project support stays below the working controls. */
+.project-support{flex-shrink:0;margin:0;padding:3px 0 0;text-align:center;line-height:1.5}
+.project-support a{display:inline-block;padding:3px 6px;color:var(--text-muted,var(--muted,#b0bac5));font-size:11px;font-weight:400;text-decoration:none;background:none;border:0}
+.project-support a:hover{text-decoration:underline}
+.project-support a:focus-visible{outline:2px solid currentColor;outline-offset:2px;border-radius:2px}
 </style>
     <style>
       /* Preserve the reference page height when fallback font metrics differ. */
@@ -2787,7 +2793,8 @@ body[data-mode="dock"][data-dock-tab="print"] #card-textures {
                 📂
               </button>
             </div>
-          </footer>
+          <div class="project-support"><a href="https://buymeacoffee.com/victorfernande" target="_blank" rel="noopener noreferrer" data-i18n="Support this project" onclick="if(window.orca?.postMessage){event.preventDefault();window.orca.postMessage({type:'open_support',action:'open_support'});}else if(window.chrome?.webview?.postMessage){event.preventDefault();window.chrome.webview.postMessage({type:'open_support',action:'open_support'});}else if(window.wx?.postMessage){event.preventDefault();window.wx.postMessage(JSON.stringify({type:'open_support',action:'open_support'}));}">Apoiar este projeto</a></div>
+</footer>
         </section>
       </main>
       <!-- Compact Dock Mode Sticky Footer -->
@@ -2813,7 +2820,8 @@ body[data-mode="dock"][data-dock-tab="print"] #card-textures {
             📂
           </button>
         </div>
-      </footer>
+      <div class="project-support"><a href="https://buymeacoffee.com/victorfernande" target="_blank" rel="noopener noreferrer" data-i18n="Support this project" onclick="if(window.orca?.postMessage){event.preventDefault();window.orca.postMessage({type:'open_support',action:'open_support'});}else if(window.chrome?.webview?.postMessage){event.preventDefault();window.chrome.webview.postMessage({type:'open_support',action:'open_support'});}else if(window.wx?.postMessage){event.preventDefault();window.wx.postMessage(JSON.stringify({type:'open_support',action:'open_support'}));}">Apoiar este projeto</a></div>
+</footer>
     </div>
     <div
       id="toast-banner"
@@ -4016,6 +4024,10 @@ function localeFormat(english, portuguese, values) {
       return;
     }
     if (!m || typeof m !== "object") return;
+    if (m.type === "support_result") {
+      if (!m.ok) document.querySelectorAll('.project-support a').forEach(a => { a.textContent = 'https://buymeacoffee.com/victorfernande'; });
+      return;
+    }
     if (m.type === "language_changed") {
       const own = m.origin === INITIAL.mode && m.language_client_id === languageClientId;
       if (own && m.language_request_id < pendingLanguageRequest) return;

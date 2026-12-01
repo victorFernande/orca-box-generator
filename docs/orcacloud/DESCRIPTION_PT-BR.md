@@ -23,3 +23,6 @@ Comece com 160 × 95 mm, base de 35 mm e tampa de 20 mm. Dobradiça traseira de 
 ![Rugged SnapLock na interface real, com travas na tampa](../../assets/marketplace/04-workspace-export-pt-BR.png)
 
 Instale e ative no **OrcaSlicer 2.5.1+** e reinicie. PT/EN, temas claro/escuro, aba e painel. Calibre o encaixe para sua impressora e material; resistência, carga de empilhamento e vedação não são certificadas.
+
+
+[Apoiar este projeto](https://buymeacoffee.com/victorfernande)

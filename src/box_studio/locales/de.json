@@ -5,6 +5,7 @@
   "direction": "ltr",
   "order": 5,
   "translations": {
+    "Support this project": "Dieses Projekt unterstützen",
     "Enclosure": "Gehäuse",
     "Features": "Zubehör",
     "Presets": "Vorlagen",

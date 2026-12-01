@@ -5,6 +5,7 @@
   "direction": "ltr",
   "order": 9,
   "translations": {
+    "Support this project": "支持这个项目",
     "Latches open · opening the lid": "卡扣已打开 · 正在打开盖子",
     "Enclosure": "外壳",
     "Save": "保存",
