@@ -127,8 +127,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          wheel="dist/orca_box_generator-${RELEASE_TAG#v}-py3-none-any.whl"
+          test -f "$wheel"
           if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/orca_box_generator.py dist/orca_box_generator_any.py dist/orca_box_generator-*-py3-none-any.whl src/box_studio/icon.svg --clobber
+            gh release upload "$RELEASE_TAG" dist/orca_box_generator.py dist/orca_box_generator_any.py "$wheel" src/box_studio/icon.svg --clobber
           else
-            gh release create "$RELEASE_TAG" --draft --verify-tag --generate-notes --title "$RELEASE_TAG" dist/orca_box_generator.py dist/orca_box_generator_any.py dist/orca_box_generator-*-py3-none-any.whl src/box_studio/icon.svg
+            gh release create "$RELEASE_TAG" --draft --verify-tag --generate-notes --title "$RELEASE_TAG" dist/orca_box_generator.py dist/orca_box_generator_any.py "$wheel" src/box_studio/icon.svg
           fi

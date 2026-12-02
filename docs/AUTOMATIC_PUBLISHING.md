@@ -1,6 +1,6 @@
 # Automatic OrcaCloud publishing / Publicação automática
 
-Publishing a GitHub release sends its verified `_any.py` asset to the connected
+Publishing a GitHub release sends its verified `orca_box_generator-{version}-py3-none-any.whl` asset to the connected
 OrcaCloud plugin automatically. Keep the repository connected under **Edit
 plugin → GitHub publishing**. No stored OrcaCloud token is needed.
 
@@ -11,8 +11,10 @@ released tag CI to pass, then obtains its short-lived credential and uploads.
 It uses the documented curl client, with the credential on stdin rather than
 in command arguments or files. Multipart JSON preserves semicolons and Unicode.
 
-Before uploading it verifies the asset SHA-256, PEP 723 version and plugin
-identity. A successful upload must return HTTP 201 and the expected plugin ID
+Before uploading it verifies the asset SHA-256, wheel version, distribution and
+import-package identities, readable source sizes and all RECORD hashes. The
+destination is bound to the configured Box plugin UUID before any credentials
+are requested. A successful upload must return HTTP 201 and the expected plugin ID
 and version, and stores `orcacloud-publish.json` on the GitHub release. Reruns
 skip an identical already-confirmed publication only when this receipt matches.
 If a transient failure occurs, rerun the **release publication** run in Actions,
@@ -32,7 +34,7 @@ OrcaSlicer or physical-print validation.
 ## Português
 
 Ao **publicar uma release no GitHub**, o fluxo envia automaticamente o arquivo
-`_any.py` verificado para o plugin conectado no OrcaCloud. O serviço exige que
+`orca_box_generator-{version}-py3-none-any.whl` verificado para o plugin conectado no OrcaCloud. O serviço exige que
 esse envio parta do evento de publicação da release. O fluxo aguarda a CI da
 tag mantendo esse contexto e obtém uma credencial temporária apenas ao enviar.
 

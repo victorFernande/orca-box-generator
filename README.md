@@ -1,5 +1,7 @@
 # Orca Box Studio
 
+**1.4.5 — código disponível para revisão / reviewable source:** o OrcaCloud passa a receber o wheel com código-fonte separado das malhas, metadados instaláveis e publicação vinculada ao UUID do Box. Recursos, cache, modelos e dez idiomas preservados. A [homologação privada](https://cloud.orcaslicer.com/app/plugins/shared-plugins/5e245bc0-316a-45f2-a947-93176d7b1d64) recebeu **Low risk**; a classificação da ficha oficial pertence à análise de seu próprio pacote. Veja [formato, evidências e limites](docs/REVIEWABLE_PACKAGING.md).
+
 **1.4.3: dez idiomas / ten languages.** Русский, Čeština e 简体中文 adicionados aos pacotes modulares offline. [Changelog em dez idiomas](CHANGELOG.md).
 
 **1.4.2: publicação automática / automatic publishing.** Publicar uma release no GitHub envia o pacote verificado ao OrcaCloud, após aprovação da CI. Corrigido o envio de notas com Unicode e ponto e vírgula. O fluxo usa credenciais temporárias e verifica o pacote publicado. / Publishing a GitHub release uploads the verified package to OrcaCloud after CI approval.
@@ -40,7 +42,7 @@ A galeria começa com caixas básicas, sem placas, portas, divisórias ou juntas
 
 Use o arquivo `dist/orca_box_generator.py` ou o wheel em `dist/` em **Plugins → Instalar plugin local**. O ícone se materializa quando necessário. Habilite o plugin e a permissão de execução em segundo plano solicitada.
 
-O wheel universal contém os módulos e recursos separados e evita analisar grandes literais base64 na abertura. Esse formato é [suportado pelo OrcaSlicer](https://www.orcaslicer.com/wiki/developer_reference/plugin_development/plugin_development). Instale apenas uma variante. Se já usa uma instalação local e passar a assinar pelo OrcaCloud, desative a cópia local anterior: a assinatura é uma instalação separada.
+O wheel universal contém os módulos e recursos separados e evita analisar grandes literais base64 na abertura. Esse formato é [suportado pelo OrcaSlicer](https://www.orcaslicer.com/wiki/developer_reference/plugin_development/plugin_development). É o formato selecionado para publicações do Box a partir da versão 1.4.5: mantém todo o Python visível para revisão e as sete malhas binárias intactas. Os arquivos `.py` continuam disponíveis para instalação local, mas ultrapassam o limite de texto do scanner observado no OrcaCloud. A verificação local não determina a classificação de risco do serviço; veja [formato, verificações e limites](docs/REVIEWABLE_PACKAGING.md). Instale apenas uma variante. Se já usa uma instalação local e passar a assinar pelo OrcaCloud, desative a cópia local anterior: a assinatura é uma instalação separada. Antes de trocar o formato de uma instalação manual, preserve uma cópia dos presets pessoais; a migração nativa de `.py` para `.whl` ainda não foi validada.
 
 Para desenvolver ou reconstruir, na raiz deste repositório:
 

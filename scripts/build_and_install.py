@@ -37,6 +37,7 @@ DIST_DIR = PROJECT_ROOT / "dist"
 DIST_BUNDLE_PATH = DIST_DIR / "orca_box_generator.py"
 DIST_ANY_BUNDLE_PATH = DIST_DIR / "orca_box_generator_any.py"
 ICON_SRC_PATH = SRC_PKG_DIR / "icon.svg"
+MAX_REVIEWABLE_SOURCE_BYTES = 8 * 1024 * 1024
 
 MODULE_ORDER: list[str] = [
     "language_packs.py",
@@ -56,7 +57,7 @@ MODULE_ORDER: list[str] = [
     "plugin_main.py",
 ]
 
-DEFAULT_PLUGIN_VERSION = "1.4.4"
+DEFAULT_PLUGIN_VERSION = "1.4.5"
 PLUGIN_VERSION = (
     os.environ.get("ORCA_PLUGIN_VERSION", "").strip().lstrip("v")
     or DEFAULT_PLUGIN_VERSION
@@ -479,10 +480,31 @@ def _record_digest_and_size(data: bytes) -> tuple[str, str]:
     return f"sha256={b64}", str(len(data))
 
 
+def review_wheel_sources(wheel_path: Path) -> dict[str, int]:
+    """Check actual unpacked Python sizes, without executing or encoding code.
+
+    Mesh NPZ files are separate nonexecutable package data. This is a local
+    reviewability check, not an OrcaCloud risk classification or audit result.
+    """
+    sizes = {}
+    with zipfile.ZipFile(wheel_path) as archive:
+        for member in archive.infolist():
+            if not member.filename.endswith(".py"):
+                continue
+            if member.file_size > MAX_REVIEWABLE_SOURCE_BYTES:
+                raise RuntimeError(f"Wheel source exceeds the 8 MiB review limit: {member.filename}")
+            source = archive.read(member).decode("utf-8")
+            compile(source, member.filename, "exec")
+            sizes[member.filename] = member.file_size
+    if not sizes:
+        raise RuntimeError("The reviewable wheel must contain visible Python source.")
+    return sizes
+
+
 def build_wheel() -> Path:
     """Build a standards-compliant pure-Python universal wheel (`py3-none-any.whl`) in `dist/`
     for OrcaCloud / GitHub Releases (`OrcaSlicer.dll` `read_wheel_plugin_metadata` compatible,
-    including `Name: Orca Box Studio`, `Import-Name: box_studio`, and `box_studio/icon.svg`).
+    including `Name: orca-box-generator`, `Import-Name: box_studio`, and `box_studio/icon.svg`).
     """
     pyproj = tomllib.loads(
         (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -490,7 +512,9 @@ def build_wheel() -> Path:
     proj_tbl = pyproj.get("project", {})
     plugin_tbl = pyproj.get("tool", {}).get("orcaslicer", {}).get("plugin", {})
 
-    display_name = str(plugin_tbl.get("name") or "Orca Box Studio").strip()
+    distribution_name = str(proj_tbl["name"]).strip()
+    if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", distribution_name):
+        raise ValueError("The wheel distribution name must be a valid Python project name.")
     version = PLUGIN_VERSION
     summary = str(
         plugin_tbl.get("description") or proj_tbl.get("description") or ""
@@ -511,7 +535,7 @@ def build_wheel() -> Path:
 
     meta_lines = [
         "Metadata-Version: 2.1",
-        f"Name: {display_name}",
+        f"Name: {distribution_name}",
         f"Version: {version}",
         f"Summary: {summary}",
         f"Author: {author}",
@@ -583,6 +607,7 @@ def build_wheel() -> Path:
             zi.compress_type = zipfile.ZIP_DEFLATED
             zf.writestr(zi, data)
 
+    review_wheel_sources(whl_path)
     return whl_path
 
 
@@ -763,6 +788,7 @@ def verify_bundle_smoke(bundle_path: Path) -> None:
 
 def verify_wheel_smoke(wheel_path: Path) -> None:
     """Verify RECORD hashes and load only the unpacked wheel in a separate interpreter."""
+    review_wheel_sources(wheel_path)
     with tempfile.TemporaryDirectory(prefix="orca_box_wheel_") as folder:
         directory = Path(folder)
         with zipfile.ZipFile(wheel_path) as archive:

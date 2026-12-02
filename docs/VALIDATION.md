@@ -1,5 +1,29 @@
 # Validation status
 
+## 1.4.5 reviewable source wheel — 2026-12-02
+
+The full local suite passed **266 tests in 900.893 seconds**, using Python 3.12
+with `-B -W error`, isolated Chromium enabled and **no failures, errors or
+skips**. The **18 offline publisher tests** passed separately. Browser checks
+passed **12 layouts, 37 interactions and 40 locale scenarios**, with no
+reported layout/runtime errors. The native-bundled `uv` accepted the final
+wheel in an offline dry run without installing it.
+
+The package comparison confirms 16 visible Python modules, seven NPZ resources
+and ten offline catalogs identical to the private Low-risk candidate. Only
+README-bearing METADATA and its RECORD changed. All runtime-source changes
+relative to public 1.4.4 are release version strings; mesh and catalog bytes
+remain identical. The largest Python source is 187,563 bytes, below the
+observed 8 MiB text-review limit. See [packaging decision, hashes and observed
+OrcaCloud results](REVIEWABLE_PACKAGING.md).
+
+An independent review found no blocking package/publication issues. The
+GitHub release selects only the wheel matching its tag, preserving historical
+packages in the repository without attaching them to the new release.
+Private homologation is separate from official publication and its scan.
+No native installation/upgrade, physical printing or project modification was
+performed; `.py` to `.whl` migration and preset restoration remain untested.
+
 ## Final 1.3.0 package/memory and fractional-height revision
 
 The final local suite passed **246 tests in 780.201 seconds**, with `-B -W error`, isolated Chromium enabled and **no skips, failures or errors**. This includes the lossless resource codec, sharing/deletion lifecycle, cross-platform ZIP producer-default regression and three fractional-height hinge checks. Earlier full-suite counts below identify their own snapshots and are not added to this total.

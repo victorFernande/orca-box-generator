@@ -1,8 +1,10 @@
 """Distribution isolation and installer boundaries for the native Box plugin."""
 
 import importlib.util
+from email.parser import BytesParser
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -19,6 +21,28 @@ spec.loader.exec_module(builder)
 
 
 class PackagingTests(unittest.TestCase):
+    def test_wheel_distribution_name_is_installable_and_import_name_is_explicit(self):
+        wheel = builder.build_wheel()
+        with zipfile.ZipFile(wheel) as archive:
+            name = next(n for n in archive.namelist() if n.endswith(".dist-info/METADATA"))
+            metadata = BytesParser().parsebytes(archive.read(name))
+        self.assertEqual(metadata["Name"], "orca-box-generator")
+        self.assertEqual(metadata["Import-Name"], "box_studio")
+
+    def test_wheel_builder_rejects_source_that_exceeds_the_review_limit_after_unpacking(self):
+        # A highly compressible source can fit inside a tiny ZIP while still
+        # exceeding the scanner's uncompressed text limit. Keep mesh binaries
+        # separate rather than returning an unreadable source distribution.
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            package = directory / "box_studio"
+            shutil.copytree(builder.SRC_PKG_DIR, package)
+            (package / "studio_ui.py").write_bytes(b"#" + b"x" * (8 * 1024 * 1024) + b"\n")
+            with (patch.object(builder, "SRC_PKG_DIR", package),
+                  patch.object(builder, "DIST_DIR", directory / "dist")):
+                with self.assertRaisesRegex(RuntimeError, "source.*8 MiB"):
+                    builder.build_wheel()
+
     def test_wheel_bytes_do_not_depend_on_builder_platform_zip_defaults(self):
         # The same source release must not change its asset digest merely
         # because ZipInfo otherwise chooses DOS versus Unix producer metadata.

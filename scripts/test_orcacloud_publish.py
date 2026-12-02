@@ -1,4 +1,6 @@
 """Offline publisher regressions: no credentials, uploads, or external services."""
+import base64
+import csv
 import hashlib
 import io
 import json
@@ -7,13 +9,121 @@ from email.parser import BytesParser
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 import orcacloud_publish as publisher
 from orcacloud_publish import ci_approved, metadata, multipart, receipt_matches, verify_asset
 
+BOX_CLOUD_ID = "559865ca-0508-42ea-9651-387b4718fae7"
+
+
+def wheel_fixture(*, version="1.4.5", name="orca-box-generator", damaged_record=False):
+    """Plain source, metadata and a real wheel RECORD, without importing code."""
+    info = f"orca_box_generator-{version}.dist-info"
+    entries = {
+        "box_studio/__init__.py": b"raise RuntimeError('Release verification must never execute the package')\n",
+        f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\nImport-Name: box_studio\n\n".encode(),
+        f"{info}/WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        "box_studio/preset_meshes/test-base.npz": b"nonexecutable fixture data",
+    }
+    record = io.StringIO()
+    writer = csv.writer(record, lineterminator="\n")
+    for filename, content in entries.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).rstrip(b"=").decode()
+        writer.writerow([filename, "sha256=" + digest, str(len(content))])
+    writer.writerow([f"{info}/RECORD", "", ""])
+    entries[f"{info}/RECORD"] = record.getvalue().encode()
+    if damaged_record:
+        entries["box_studio/__init__.py"] += b"# changed after recording\n"
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for filename, content in entries.items():
+            archive.writestr(filename, content)
+    return output.getvalue()
+
 
 class PublisherTests(unittest.TestCase):
+    def test_missing_or_invalid_cloud_uuid_is_rejected_before_accessing_any_service(self):
+        base = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "release", "GITHUB_REPOSITORY": "owner/repo",
+                "RELEASE_TAG": "v1.4.5", "PLUGIN_FILE": "test_any.py", "PLUGIN_ID": "test-plugin"}
+        for cloud_id in (None, "", "cloud-id", "../other", "00000000-0000-0000-0000-000000000000"):
+            env = dict(base)
+            if cloud_id is not None:
+                env["CLOUD_PLUGIN_ID"] = cloud_id
+            with (self.subTest(cloud_id=cloud_id), patch.dict(publisher.os.environ, env, clear=True),
+                  patch.object(publisher, "gh", side_effect=AssertionError("UUID must be checked first")) as cli,
+                  patch.object(publisher, "request_json") as network,
+                  patch.object(publisher.subprocess, "run") as transport):
+                caught = None
+                try:
+                    publisher.main()
+                except Exception as error:
+                    caught = error
+                self.assertIsInstance(caught, ValueError)
+                self.assertIn("UUID", str(caught))
+                cli.assert_not_called()
+                network.assert_not_called()
+                transport.assert_not_called()
+
+    def test_oversized_standalone_source_is_rejected_even_with_a_matching_release_digest(self):
+        content = (b'# /// script\n# [tool.orcaslicer.plugin]\n# version = "1.4.5"\n'
+                   b'# id = "orca-box-studio"\n# ///\n#' + b"x" * (8 * 1024 * 1024))
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "orca_box_generator_any.py"
+            path.write_bytes(content)
+            asset = {"name": path.name, "digest": "sha256:" + hashlib.sha256(content).hexdigest()}
+            with self.assertRaisesRegex(ValueError, "8 MiB"):
+                verify_asset(asset, path, metadata("v1.4.5", ""), "orca-box-studio", "Orca Box Studio")
+
+    def test_universal_wheel_metadata_and_every_record_digest_are_verified_without_import(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "orca_box_generator-1.4.5-py3-none-any.whl"
+            valid = wheel_fixture()
+            path.write_bytes(valid)
+            asset = {"name": path.name, "digest": "sha256:" + hashlib.sha256(valid).hexdigest()}
+            self.assertEqual(verify_asset(asset, path, metadata("v1.4.5", ""),
+                                          "orca-box-studio", "Orca Box Studio",
+                                          distribution_name="orca-box-generator", import_name="box_studio"), asset["digest"])
+            for content, meta, expected_name, expected_import in (
+                    (valid, metadata("v1.4.6", ""), "orca-box-generator", "box_studio"),
+                    (valid, metadata("v1.4.5", ""), "another-plugin", "box_studio"),
+                    (valid, metadata("v1.4.5", ""), None, "box_studio"),
+                    (valid, metadata("v1.4.5", ""), "orca-box-generator", "another_module"),
+                    (valid, metadata("v1.4.5", ""), "orca-box-generator", None),
+                    (wheel_fixture(damaged_record=True), metadata("v1.4.5", ""), "orca-box-generator", "box_studio")):
+                path.write_bytes(content)
+                asset["digest"] = "sha256:" + hashlib.sha256(content).hexdigest()
+                with self.subTest(version=meta["version"], name=expected_name, damaged=content != valid):
+                    with self.assertRaises(ValueError):
+                        verify_asset(asset, path, meta, "orca-box-studio", "Orca Box Studio",
+                                     distribution_name=expected_name, import_name=expected_import)
+
+    def test_universal_wheel_multipart_uses_zip_type_and_preserves_its_bytes(self):
+        content = wheel_fixture()
+        boundary, encoded = multipart(metadata("v1.4.5", ""),
+                                      "orca_box_generator-1.4.5-py3-none-any.whl", content)
+        message = BytesParser(policy=policy.default).parsebytes(
+            f"Content-Type: multipart/form-data; boundary={boundary}\r\nMIME-Version: 1.0\r\n\r\n".encode() + encoded)
+        package = list(message.iter_parts())[1]
+        self.assertEqual(package.get_content_type(), "application/zip")
+        self.assertEqual(package.get_payload(decode=True), content)
+
+    def test_versioned_wheel_selection_still_waits_for_successful_ci_before_download(self):
+        env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "release", "CI_WAIT_SECONDS": "0",
+               "GITHUB_REPOSITORY": "owner/repo", "RELEASE_TAG": "v1.4.5",
+               "PLUGIN_FILE": "orca_box_generator-{version}-py3-none-any.whl",
+               "PLUGIN_ID": "orca-box-studio", "PLUGIN_NAME": "Orca Box Studio", "CLOUD_PLUGIN_ID": BOX_CLOUD_ID}
+        replies = [json.dumps({"tagName": "v1.4.5", "isDraft": False, "body": "notes", "assets": []}),
+                   json.dumps({"sha": "abc"}), json.dumps({"workflow_runs": []})]
+        with (patch.dict(publisher.os.environ, env, clear=True),
+              patch.object(publisher, "gh", side_effect=replies) as cli,
+              patch.object(publisher, "request_json") as network):
+            with self.assertRaisesRegex(RuntimeError, "No successful CI"):
+                publisher.main()
+            self.assertEqual(cli.call_count, 3)
+            network.assert_not_called()
+
     def test_unicode_and_curl_form_metacharacters_survive_the_real_multipart_parser(self):
         body = 'Português 日本語; type=text/plain; filename=x; @file, "aspas"\n' * 150
         meta = metadata("v1.4.1", body)
@@ -75,7 +185,7 @@ class PublisherTests(unittest.TestCase):
 
     def test_incomplete_ci_never_requests_credentials_or_downloads_a_package(self):
         env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "release", "CI_WAIT_SECONDS": "0", "GITHUB_REPOSITORY": "owner/repo", "RELEASE_TAG": "v1.4.1",
-               "PLUGIN_FILE": "test_any.py", "PLUGIN_ID": "test-plugin", "CLOUD_PLUGIN_ID": "cloud-id"}
+               "PLUGIN_FILE": "test_any.py", "PLUGIN_ID": "test-plugin", "CLOUD_PLUGIN_ID": BOX_CLOUD_ID}
         replies = [json.dumps({"tagName": "v1.4.1", "isDraft": False, "body": "notes", "assets": []}),
                    json.dumps({"sha": "abc"}), json.dumps({"workflow_runs": []})]
         with patch.dict(publisher.os.environ, env, clear=True), patch.object(publisher, "gh", side_effect=replies) as cli, \
@@ -86,14 +196,24 @@ class PublisherTests(unittest.TestCase):
             network.assert_not_called()
 
     def test_confirmed_upload_writes_a_receipt_and_a_replay_never_uploads_again(self):
+        for use_wheel in (False, True):
+            with self.subTest(format="wheel" if use_wheel else "script"):
+                self._check_confirmed_upload_and_replay(use_wheel)
+
+    def _check_confirmed_upload_and_replay(self, use_wheel):
+        package_name = "orca_box_generator-1.4.1-py3-none-any.whl" if use_wheel else "test_any.py"
         env = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "release", "GITHUB_REPOSITORY": "owner/repo", "RELEASE_TAG": "v1.4.1",
-               "PLUGIN_FILE": "test_any.py", "PLUGIN_ID": "test-plugin", "CLOUD_PLUGIN_ID": "cloud-id",
+               "PLUGIN_FILE": "orca_box_generator-{version}-py3-none-any.whl" if use_wheel else package_name,
+               "PLUGIN_ID": "test-plugin", "PLUGIN_NAME": "Orca Box Studio", "CLOUD_PLUGIN_ID": BOX_CLOUD_ID,
+               "PLUGIN_DISTRIBUTION": "orca-box-generator", "PLUGIN_IMPORT_NAME": "box_studio",
                "ACTIONS_ID_TOKEN_REQUEST_URL": "https://example.invalid/?request=1",
                "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "test-placeholder", "GITHUB_RUN_ID": "123"}
         content = b'# /// script\n# [tool.orcaslicer.plugin]\n# version = "1.4.1"\n# id = "test-plugin"\n# ///\n'
+        if use_wheel:
+            content = wheel_fixture(version="1.4.1")
         digest = "sha256:" + hashlib.sha256(content).hexdigest()
         release = {"tagName": "v1.4.1", "isDraft": False, "body": "Unicode 日本語; filename=x", "assets": [
-            {"name": "test_any.py", "digest": digest}]}
+            {"name": package_name, "digest": digest}]}
         receipt = {}
         release_views = 0
 
@@ -111,14 +231,20 @@ class PublisherTests(unittest.TestCase):
             if args[:2] == ("release", "download"):
                 folder = Path(args[args.index("--dir") + 1])
                 name = args[args.index("--pattern") + 1]
-                (folder / name).write_bytes(content if name == "test_any.py" else json.dumps(receipt).encode())
+                (folder / name).write_bytes(content if name == package_name else json.dumps(receipt).encode())
             if args[:2] == ("release", "upload"):
                 receipt.update(json.loads(Path(args[3]).read_text(encoding="utf8")))
             return ""
 
+        def curl(command, **options):
+            self.assertEqual(command[-1], "https://api.orcaslicer.com/api/v1/plugin-publish/plugins/" + BOX_CLOUD_ID + "/releases")
+            response_path = Path(command[command.index("--output") + 1])
+            response_path.write_text(json.dumps({"id": BOX_CLOUD_ID, "version": "1.4.1"}), encoding="utf8")
+            return publisher.subprocess.CompletedProcess(command, 0, "201", "")
+
         with patch.dict(publisher.os.environ, env, clear=True), patch.object(publisher, "gh", side_effect=cli), \
              patch.object(publisher, "request_json", return_value={"value": "test-placeholder"}) as network, \
-             patch.object(publisher, "upload", return_value={"id": "cloud-id", "version": "1.4.1"}) as remote_upload, \
+             patch.object(publisher.subprocess, "run", side_effect=curl) as remote_upload, \
              patch.object(publisher, "announce"):
             publisher.main()
             self.assertEqual(network.call_count, 1)
@@ -161,7 +287,7 @@ class PublisherTests(unittest.TestCase):
                 return publisher.subprocess.CompletedProcess(command, 0, "201", "")
 
             with patch.object(publisher.subprocess, "run", side_effect=curl):
-                result = publisher.upload(metadata("v1.4.1", "日本語; filename=x"), package, "test-placeholder", folder)
+                result = publisher.upload(metadata("v1.4.1", "日本語; filename=x"), package, "test-placeholder", folder, BOX_CLOUD_ID)
                 self.assertEqual(result["version"], "1.4.1")
 
     def test_release_context_is_required_before_accessing_services(self):

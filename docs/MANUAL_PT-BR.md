@@ -2,7 +2,9 @@
 
 ## Instalação e interface
 
-Após instalar ou atualizar, feche e reabra o OrcaSlicer. No gerenciador de plugins, confira a versão **1.4.2** e ative **Orca Box Studio**. Abra a aba superior **Box Studio**.
+Após instalar ou atualizar, feche e reabra o OrcaSlicer. No gerenciador de plugins, confira a versão **1.4.5** e ative **Orca Box Studio**. Abra a aba superior **Box Studio**.
+
+A partir da versão 1.4.5, o OrcaCloud recebe um wheel com os módulos Python e as malhas separados para permitir a revisão do código. Modelos, cache e dez idiomas são preservados. Instale somente uma variante. Antes de trocar manualmente de `.py` para `.whl`, preserve uma cópia dos presets pessoais; essa migração nativa ainda não foi validada.
 
 Para abrir o painel lateral no caminho verificado no Windows com OrcaSlicer 2.5.1:
 

@@ -5,7 +5,11 @@ Only the publisher job runs this entry point; tests never contact either service
 """
 from __future__ import annotations
 
+import base64
+import csv
+from email.parser import BytesParser
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -17,10 +21,12 @@ import tomllib
 import urllib.error
 import urllib.request
 import uuid
+import zipfile
 
-API = "https://api.orcaslicer.com/api/v1/plugin-publish/releases"
+API = "https://api.orcaslicer.com/api/v1/plugin-publish"
 RECEIPT = "orcacloud-publish.json"
 SEMVER = re.compile(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z")
+MAX_REVIEWABLE_SOURCE_BYTES = 8 * 1024 * 1024
 
 
 def gh(*args: str):
@@ -36,23 +42,82 @@ def metadata(tag: str, body: str) -> dict:
 def multipart(meta: dict, filename: str, content: bytes) -> tuple[str, bytes]:
     """Encode JSON literally, including curl-form metacharacters and Unicode."""
     boundary = "OrcaCloud" + uuid.uuid4().hex
+    content_type = "application/zip" if filename.endswith(".whl") else "text/x-python"
     prefix = (
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"metadata\"\r\n"
         "Content-Type: application/json; charset=utf-8\r\n\r\n"
         + json.dumps(meta, ensure_ascii=False)
         + f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{filename}\"\r\n"
-        "Content-Type: text/x-python\r\n\r\n"
+        f"Content-Type: {content_type}\r\n\r\n"
     ).encode("utf8")
     return boundary, prefix + content + f"\r\n--{boundary}--\r\n".encode("ascii")
 
 
-def verify_asset(asset: dict, path: Path, meta: dict, plugin_id: str, plugin_name: str | None = None) -> str:
-    if path.name != asset["name"] or not path.name.endswith("_any.py"):
-        raise ValueError("Expected the universal _any.py release asset")
+def _verify_wheel(content: bytes, filename: str, meta: dict,
+                  distribution_name: str | None, import_name: str | None) -> None:
+    """Verify a universal source wheel without importing any packaged code."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            names = archive.namelist()
+            if len(names) != len(set(names)) or any(
+                    name.startswith("/") or "\\" in name or ":" in name or ".." in name.split("/")
+                    for name in names):
+                raise ValueError("Wheel has duplicate or unsafe archive members")
+            info = filename.removesuffix("-py3-none-any.whl") + ".dist-info"
+            if [name for name in names if name.endswith(".dist-info/METADATA")] != [info + "/METADATA"]:
+                raise ValueError("Wheel must contain one matching distribution metadata file")
+            package = BytesParser().parsebytes(archive.read(info + "/METADATA"))
+            if (not distribution_name or not import_name
+                    or package.get_all("Name") != [distribution_name]
+                    or package.get_all("Import-Name") != [import_name]
+                    or import_name + "/__init__.py" not in names
+                    or package.get_all("Version") != [meta["version"]]
+                    or not filename.endswith("-" + meta["version"] + "-py3-none-any.whl")):
+                raise ValueError("Release tag, wheel version or plugin identity does not match")
+            wheel = BytesParser().parsebytes(archive.read(info + "/WHEEL"))
+            if wheel.get_all("Tag") != ["py3-none-any"] or wheel.get("Root-Is-Purelib") != "true":
+                raise ValueError("Expected a pure-Python universal wheel")
+            sources = [name for name in names if name.endswith(".py")]
+            if not sources or any(archive.getinfo(name).file_size > MAX_REVIEWABLE_SOURCE_BYTES for name in sources):
+                raise ValueError("Wheel must contain visible Python source below the 8 MiB review limit")
+            if any(name.endswith((".pyc", ".pyo", ".pyd", ".so", ".dll")) for name in names):
+                raise ValueError("The source wheel cannot contain compiled executable code")
+            record_name = info + "/RECORD"
+            seen = set()
+            for row in csv.reader(io.StringIO(archive.read(record_name).decode("utf-8"))):
+                if len(row) != 3:
+                    raise ValueError("Invalid wheel RECORD row")
+                name, digest, size = row
+                if name in seen or name not in names:
+                    raise ValueError("Invalid or duplicate wheel RECORD member")
+                seen.add(name)
+                if name == record_name:
+                    if digest or size:
+                        raise ValueError("The wheel RECORD cannot hash itself")
+                    continue
+                data = archive.read(name)
+                expected = "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+                if digest != expected or size != str(len(data)):
+                    raise ValueError("Wheel RECORD digest or size does not match: " + name)
+            if seen != set(names):
+                raise ValueError("Wheel RECORD does not cover every package member")
+    except (zipfile.BadZipFile, KeyError, UnicodeError) as error:
+        raise ValueError("Invalid universal wheel package") from error
+
+
+def verify_asset(asset: dict, path: Path, meta: dict, plugin_id: str, plugin_name: str | None = None,
+                 *, distribution_name: str | None = None, import_name: str | None = None) -> str:
+    if path.name != asset["name"] or not path.name.endswith(("_any.py", "-py3-none-any.whl")):
+        raise ValueError("Expected a universal _any.py or py3-none-any.whl release asset")
     content = path.read_bytes()
     digest = "sha256:" + hashlib.sha256(content).hexdigest()
     if digest != asset.get("digest"):
         raise ValueError("Downloaded release asset failed SHA-256 verification")
+    if path.name.endswith(".whl"):
+        _verify_wheel(content, path.name, meta, distribution_name, import_name)
+        return digest
+    if len(content) > MAX_REVIEWABLE_SOURCE_BYTES:
+        raise ValueError("Standalone source exceeds the 8 MiB review limit; use the source wheel")
     text = content.decode("utf8")
     block = text.split("# /// script\n", 1)[1].split("# ///", 1)[0]
     pep = tomllib.loads("\n".join(line.removeprefix("# ").removeprefix("#") for line in block.splitlines()))
@@ -113,8 +178,20 @@ def announce(message: str):
             stream.write(message + "\n")
 
 
-def upload(meta: dict, package: Path, token: str, folder: Path) -> dict:
+def release_endpoint(cloud_id: str | None) -> str:
+    """Bind publication to a validated plugin before requesting credentials or POSTing."""
+    try:
+        parsed = uuid.UUID(cloud_id) if isinstance(cloud_id, str) else None
+        if parsed is None or not parsed.int or str(parsed) != cloud_id:
+            raise ValueError
+    except (ValueError, AttributeError):
+        raise ValueError("CLOUD_PLUGIN_ID must be a nonzero canonical UUID") from None
+    return API + "/plugins/" + cloud_id + "/releases"
+
+
+def upload(meta: dict, package: Path, token: str, folder: Path, cloud_id: str | None = None) -> dict:
     """Use the documented curl client, with credentials on stdin, not argv/disk."""
+    endpoint = release_endpoint(cloud_id)
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", token):
         raise ValueError("Invalid OIDC credential encoding")
     boundary, payload = multipart(meta, package.name, package.read_bytes())
@@ -124,7 +201,7 @@ def upload(meta: dict, package: Path, token: str, folder: Path) -> dict:
         "curl", "--silent", "--show-error", "--request", "POST",
         "--header", "Content-Type: multipart/form-data; boundary=" + boundary,
         "--data-binary", "@" + str(body), "--output", str(response),
-        "--write-out", "%{http_code}", "--config", "-", API],
+        "--write-out", "%{http_code}", "--config", "-", endpoint],
         input=f'header = "Authorization: Bearer {token}"\n',
         text=True, capture_output=True, check=True)
     text = response.read_text(encoding="utf8")
@@ -139,10 +216,13 @@ def main():
     if os.environ.get("GITHUB_EVENT_NAME") != "release":
         raise RuntimeError("OrcaCloud requires a release-triggered workflow; rerun its release publication job")
     repo, tag = os.environ["GITHUB_REPOSITORY"], os.environ["RELEASE_TAG"]
-    filename, plugin_id, cloud_id = (os.environ[k] for k in ("PLUGIN_FILE", "PLUGIN_ID", "CLOUD_PLUGIN_ID"))
-    if Path(filename).name != filename or not filename.endswith("_any.py"):
+    filename, plugin_id = (os.environ[k] for k in ("PLUGIN_FILE", "PLUGIN_ID"))
+    cloud_id = os.environ.get("CLOUD_PLUGIN_ID")
+    release_endpoint(cloud_id)
+    version = metadata(tag, "")["version"]  # Validate before expanding a filename or using the tag.
+    filename = filename.replace("{version}", version)
+    if not re.fullmatch(r"[A-Za-z0-9_.+-]+", filename) or not filename.endswith(("_any.py", "-py3-none-any.whl")):
         raise ValueError("Invalid publisher asset filename")
-    metadata(tag, "")  # Validate before using the tag in a command or API path.
     release = json.loads(gh("release", "view", tag, "--repo", repo, "--json", "tagName,isDraft,body,assets"))
     if release["tagName"] != tag:
         raise ValueError("GitHub returned a different release")
@@ -164,7 +244,9 @@ def main():
         folder = Path(temporary)
         gh("release", "download", tag, "--repo", repo, "--pattern", filename, "--dir", temporary)
         package = folder / filename
-        digest = verify_asset(assets[0], package, meta, plugin_id, os.environ.get("PLUGIN_NAME"))
+        digest = verify_asset(assets[0], package, meta, plugin_id, os.environ.get("PLUGIN_NAME"),
+                              distribution_name=os.environ.get("PLUGIN_DISTRIBUTION"),
+                              import_name=os.environ.get("PLUGIN_IMPORT_NAME"))
         if any(a["name"] == RECEIPT for a in release["assets"]):
             gh("release", "download", tag, "--repo", repo, "--pattern", RECEIPT, "--dir", temporary)
             receipt = json.loads((folder / RECEIPT).read_text(encoding="utf8"))
@@ -174,7 +256,7 @@ def main():
         oidc_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=orcacloud"
         token = request_json(urllib.request.Request(oidc_url, headers={
             "Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]}))["value"]
-        result = upload(meta, package, token, folder)
+        result = upload(meta, package, token, folder, cloud_id)
         if result.get("id") != cloud_id or result.get("version") != meta["version"]:
             raise ValueError("OrcaCloud did not confirm the expected plugin and version")
         receipt = {"repository": repo, "version": meta["version"], "sha256": digest,
